@@ -177,7 +177,10 @@ def solo_stats(matches):
         n_solo += solo
         for p in m["p"]:
             won = int(p["r"] == m["rw"])
-            for key in ("a", POS.get(p.get("pos"))):
+            ps_ = POS.get(p.get("pos"))
+            st = p.get("st")  # стадия пика: 1 — вслепую, 2 — вторая, 3 — ласт-пик
+            keys = ("a", ps_) + ((f"s{st}", f"s{st}p{ps_}" if ps_ else None) if st else ())
+            for key in keys:
                 if not key:
                     continue
                 out[p["h"]]["all"][key][0] += 1

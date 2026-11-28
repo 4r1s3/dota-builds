@@ -114,6 +114,40 @@ def bear_from_au(text, item_by_id):
     return None
 
 
+def write_counters(lad, min_start):
+    """Пары героев по играм лидерборда (все исходы подряд, без перекоса):
+    v — герой против героя, w — герои в одной команде. Пишем пары, где хотя бы 8 игр."""
+    from itertools import combinations
+    vs = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    wi = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    base = defaultdict(lambda: [0, 0])
+    n = 0
+    for m in lad.values():
+        if m.get("start", 0) < min_start:
+            continue
+        ps = m.get("p") or []
+        if len(ps) != 10:
+            continue
+        n += 1
+        rad = [p["h"] for p in ps if p["r"]]
+        dire = [p["h"] for p in ps if not p["r"]]
+        for team, enemy, won in ((rad, dire, m["rw"]), (dire, rad, not m["rw"])):
+            for h in team:
+                base[h][0] += 1
+                base[h][1] += won
+                for e in enemy:
+                    vs[h][e][0] += 1
+                    vs[h][e][1] += won
+            for a, b in combinations(team, 2):
+                for x, y in ((a, b), (b, a)):
+                    wi[x][y][0] += 1
+                    wi[x][y][1] += won
+    keep = lambda d: {h: {e: gw for e, gw in sub.items() if gw[0] >= 8} for h, sub in d.items()}
+    (OUT / "counters.json").write_text(json.dumps(
+        {"matches": n, "base": dict(base), "v": keep(vs), "w": keep(wi)}, separators=(",", ":")))
+    print(f"  контрпики: {n} матчей лидерборда, пар против {sum(len(x) for x in keep(vs).values())}")
+
+
 def fetch_rows(days, min_start=0):
     AU = _au_sql()
     now = int(time.time())
@@ -466,6 +500,7 @@ def main():
                 matches[r["match_id"]].append(r)
                 added += 1
             print(f"  паб-билды: +{added} строк из игр лидерборда")
+            write_counters(lad, patch_ts)
         except Exception as e:  # noqa: BLE001
             print(f"  ! лидерборд не загрузился: {e}", file=sys.stderr)
 

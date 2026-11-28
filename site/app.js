@@ -198,6 +198,15 @@ async function showHero(id, pos) {
     <div class="pro">${games || `<div class="stats">${usePub ? "Пабов на этой позиции пока нет." : "Про-игр на этой позиции нет."}</div>`}</div>
     </div>`;
   bind(hero);
+  // контрпики — сбоку (на узком экране — под карточкой), чтобы не мешать основному билду
+  const cmain = document.createElement("div");
+  cmain.className = "cmain";
+  while (card.firstChild) cmain.appendChild(card.firstChild);
+  const side = document.createElement("aside");
+  side.className = "cside";
+  card.append(cmain, side);
+  card.classList.add("withside");
+  counterPanel(id).then(html => { if (html) side.innerHTML = html; else side.remove(); });
   card.querySelector(".morebtn").onclick = () => {
     DETAIL = !DETAIL;
     try { localStorage.setItem("detail", DETAIL ? "1" : ""); } catch {}
@@ -245,11 +254,13 @@ function goGrid() {
 
 function route() {
   const h = location.hash;
+  const mm = $("#more"); if (mm) mm.hidden = true;
   let m;
   if ((m = h.match(/^#h(\d+)(?:-(\d))?$/))) return showHero(+m[1], m[2] ? +m[2] : null);
   if ((m = h.match(/^#p(\d+)(?:-h(\d+))?$/))) return showPlayer(+m[1], m[2] ? +m[2] : null);
   if ((m = h.match(/^#players(?:-(\d))?$/))) return showPlayers(m[1] ? +m[1] : 0);
   if ((m = h.match(/^#meta(?:-(\d))?$/))) return showMeta(m[1] ? +m[1] : 0);
+  if (h === "#draft") return showDraft();
   setView("heroes");
   renderGrid();
 }
@@ -445,8 +456,9 @@ function setView(v) {
   $("#found").hidden = v !== "heroes" || !$("#found").innerHTML;
   $("#players").hidden = v !== "players";
   $("#card").hidden = v !== "card";
-  const tab = v === "meta" ? "meta" : v === "players" || /^#p\d/.test(location.hash) ? "players" : "heroes";
-  document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("on", a.dataset.nav === tab));
+  $("#draftview").hidden = v !== "draft";
+  const tab = v === "meta" ? "meta" : v === "draft" ? "draft" : v === "players" || /^#p\d/.test(location.hash) ? "players" : "heroes";
+  document.querySelectorAll(".nav [data-nav]").forEach(a => a.classList.toggle("on", a.dataset.nav === tab));
 }
 
 
@@ -456,10 +468,13 @@ let META_SORT = "power";
 let META_PERIOD = null;
 let META_GAMES = "all";  // "all" — все игры Immortal (STRATZ), "solo" — только матчи, где все 10 в соло
 let SOLO = null;
+let META_STAGE = 0;  // 0 — все пики, 1 — первая стадия (вслепую), 2 — вторая, 3 — ласт-пик
+// расширенный режим (для себя): «Только соло» в Мете. Включается в меню «⋯»
+let ADV = (() => { try { return !!localStorage.getItem("adv"); } catch { return false; } })();
 let META_SHOW_RARE = false;
 const MIN_TIER_GAMES = 150;
 const SHOW_ITEM_WR = false;
-let DETAIL = (() => { try { return !!localStorage.getItem("detail"); } catch { return false; } })();  // винрейты предметов, талантов и закупов пока скрыты (данных за патч мало)  // меньше игр — тир не присваиваем и по умолчанию не показываем: слишком случайно
+let DETAIL = (() => { try { return !!localStorage.getItem("detail"); } catch { return false; } })();
 // Нижняя граница доверительного интервала Уилсона: винрейт с поправкой на число игр.
 // 3 победы из 3 игр не должны стоять выше 60% на сотне игр.
 function wilson(w, n, z = 1.64) {
@@ -472,7 +487,9 @@ async function showMeta(pos) {
     const r = await fetch(`data/meta.json?v=${DB.meta.updated}`);
     META = r.ok ? await r.json() : {heroes: [], matches: 0};
   }
-  if (META_GAMES === "solo" && !SOLO) {
+  if (!ADV) META_GAMES = "all";
+  const ladderMode = META_GAMES === "solo" || META_STAGE > 0;  // эти срезы есть только в играх топ-игроков лидерборда
+  if (ladderMode && !SOLO) {
     const r = await fetch(`data/solo.json?v=${DB.meta.updated}`);
     SOLO = r.ok ? await r.json() : {matches: 0, solo: 0, heroes: {}};
   }
@@ -490,100 +507,200 @@ async function showMeta(pos) {
   const sum = arr => (arr || []).reduce((acc, x, i) => use[i] ? [acc[0] + x[0], acc[1] + x[1]] : acc, [0, 0]);
   let total = META.matches || 1;
   if (hasDaily) total = Math.max(1, Math.round(META.heroes.reduce((t, h) => t + sum((h.d || {}).all)[0], 0) / 10));
-  if (soloMode) total = Math.max(1, SOLO.solo || 1);
+  if (ladderMode) total = Math.max(1, (soloMode ? SOLO.solo : SOLO.matches) || 1);
+  // ключ среза в solo.json: a / 1..5 — позиции, s1..s3 — стадия пика, s1p3 — стадия + позиция
+  const lkey = META_STAGE ? `s${META_STAGE}${pos ? "p" + pos : ""}` : (pos ? String(pos) : "a");
   const rows = META.heroes.map(h => {
-    let games, wins, delta = null;
-    if (soloMode) {
+    let games, wins, delta = null, allGames = 0;
+    if (ladderMode) {
       const sh = (SOLO.heroes || {})[h.id] || {solo: {}, all: {}};
-      const k2 = pos ? String(pos) : "a";
-      [games, wins] = sh.solo[k2] || [0, 0];
-      const [ga, wa] = sh.all[k2] || [0, 0];
-      if (games && ga) delta = (wins / games - wa / ga) * 100;
-      const tr = null;
-      return {id: h.id, games, wins, wr: games ? wins / games : 0, pick: games / total, tr, delta, allGames: ga};
-    }
-    if (hasDaily) [games, wins] = sum((h.d || {})[pos ? String(pos) : "all"]);
+      [games, wins] = (soloMode ? sh.solo : sh.all)[lkey] || [0, 0];
+      if (soloMode) {
+        const [ga, wa] = sh.all[lkey] || [0, 0];
+        allGames = ga;
+        if (games && ga) delta = (wins / games - wa / ga) * 100;
+      }
+    } else if (hasDaily) [games, wins] = sum((h.d || {})[pos ? String(pos) : "all"]);
     else ({games, wins} = pos ? (h.pos[pos] || {games: 0, wins: 0}) : h);
-    const tr = pos ? (h.posTrend || {})[pos] : h.trend;
-    return {id: h.id, games, wins, wr: games ? wins / games : 0, pick: games / total, tr};
+    return {id: h.id, name: (HERO_BY_ID[h.id] || {name: "?"}).name, games, wins, wr: games ? wins / games : 0, pick: games / total, delta, allGames};
   }).filter(r => r.games > 0);
-  // в соло-выборке игр на порядок меньше — порог скрытия ниже, иначе пропадут почти все
-  const minShow = soloMode ? 40 : MIN_TIER_GAMES;
+  // в выборке лидерборда игр на порядок меньше — порог скрытия ниже, иначе пропадут почти все
+  const minShow = ladderMode ? 40 : MIN_TIER_GAMES;
   const rareCount = rows.filter(r => r.games < minShow).length;
   if (!META_SHOW_RARE) for (let i = rows.length - 1; i >= 0; i--) if (rows[i].games < minShow) rows.splice(i, 1);
   const usedDays = days.filter((d, i) => use[i]);
   const fmtDay = ts => new Date(ts * 1000).toLocaleDateString("ru-RU", {day: "numeric", month: "short"});
   const periodInfo = hasDaily && usedDays.length ? `${fmtDay(usedDays[0])} — ${fmtDay(usedDays[usedDays.length - 1])}` : "";
-  const mixed = hasDaily && META_PERIOD === "8d" && usedDays.some(d => d < META.patchDay);
-  // Сила = насколько герой выигрывает × насколько он в мете.
-  // 1) винрейт с поправкой на выборку: будто у героя есть ещё PRIOR игр с 50% — редкие герои не взлетают от случайности;
-  // 2) множитель меты 0.6…1: героя, которого почти не берут, штрафуем до 40% (нишевый пик ≠ сильный герой).
-  const PRIOR = 300;
+  const mixed = hasDaily && !ladderMode && META_PERIOD === "8d" && usedDays.some(d => d < META.patchDay);
+  // Сила = винрейт с поправкой на выборку × насколько герой в мете (см. подсказку у буквы тира)
+  const PRIOR = ladderMode ? 100 : 300;
   const byGames = [...rows].sort((a, b) => b.games - a.games);
-  const ref = (byGames[Math.min(19, byGames.length - 1)] || {pick: 0.01}).pick || 0.01; // «обычный мета-герой» — 20-й по популярности
+  const ref = (byGames[Math.min(19, byGames.length - 1)] || {pick: 0.01}).pick || 0.01;
   rows.forEach(r => {
     r.wrAdj = (r.wins + PRIOR * 0.5) / (r.games + PRIOR);
-    // редкого героя штрафуем сильно: в 4 раза реже типичного мета-героя — сила ×0.5, в 10 раз — ×0.32
     r.metaMul = Math.sqrt(Math.min(1, r.pick / ref));
     r.power = (r.wrAdj - 0.5) * 100 * r.metaMul;
-    r.few = r.games < MIN_TIER_GAMES;
+    r.few = r.games < minShow;
     r.tier = r.few ? "?" : r.power >= 3 ? "S" : r.power >= 1.5 ? "A" : r.power >= 0 ? "B" : r.power >= -1.5 ? "C" : "D";
   });
-  const trendScore = r => r.tr ? r.tr.wr + r.tr.pick * 0.5 : -99;
-  const sorters = {power: (a, b) => (a.few - b.few) || b.power - a.power, wr: (a, b) => b.wr - a.wr || b.games - a.games, pick: (a, b) => b.games - a.games,
-    trend: (a, b) => trendScore(b) - trendScore(a)};
-  // стрелка тренда: показываем только заметные изменения (винрейт ±1 п.п., популярность ±1 п.п.)
-  const SHOW_TREND = false;  // тренды временно скрыты (данные собираются, вернуть — true)
-  if (!SHOW_TREND && META_SORT === "trend") META_SORT = "power";
-  const arrow = (v, unit = "") => !SHOW_TREND ? "" : v >= 1 ? `<i class="up">▲${v.toFixed(1)}${unit}</i>` : v <= -1 ? `<i class="dn">▼${Math.abs(v).toFixed(1)}${unit}</i>` : "";
+  const sorters = {power: (a, b) => (a.few - b.few) || b.power - a.power, wr: (a, b) => b.wr - a.wr || b.games - a.games,
+    pick: (a, b) => b.games - a.games, games: (a, b) => b.games - a.games, name: (a, b) => a.name.localeCompare(b.name, "ru")};
+  if (!sorters[META_SORT]) META_SORT = "power";
   rows.sort(sorters[META_SORT]);
   const maxPick = Math.max(...rows.map(r => r.pick), 0.01);
   const tabs = [0, 1, 2, 3, 4, 5].map(p => `<button class="tab ${p === (pos || 0) ? "on" : ""}" data-mpos="${p}">${p ? POS[p] : "Все позиции"}</button>`).join("");
-  const sortBtn = (k2, label, tip) => `<button class="sbtn ${META_SORT === k2 ? "on" : ""}" data-msort="${k2}" data-tip="${tip}">${label}</button>`;
+  const th = (k2, label, tip) => `<span class="msort ${META_SORT === k2 ? "on" : ""}" data-msort="${k2}" data-tip="${tip}">${label}${META_SORT === k2 ? " ▾" : ""}</span>`;
+  const stageBtn = (st, label, tip) => `<button class="sbtn ${META_STAGE === st ? "on" : ""}" data-mstage="${st}" data-tip="${tip}">${label}</button>`;
   const fresh = DB.meta.freshPatch;
-  $("#metaview").innerHTML = `<h1 class="mh">Мета ${META_PERIOD === "8d" && hasDaily ? "за 8 дней" : "патча " + esc(META.patch || DB.meta.patch)}</h1>
-    <div class="stats">источник: ${esc(META.source || "про-матчи и Immortal-пабы")}${fresh ? " · патч свежий, цифры ещё могут сдвигаться" : ""}${hasDaily ? "" : ` · ${META.matches.toLocaleString("ru-RU")} матчей`}</div>
-    ${`<div class="src">Игры:
-      <button class="sbtn ${!soloMode ? "on" : ""}" data-mgames="all" data-tip="Все игры в ранге Immortal">Все</button>
-      <button class="sbtn ${soloMode ? "on" : ""}" data-mgames="solo" data-tip="Только матчи, где все 10 игроков играли без пати (матчи топ-игроков лидерборда)">Только соло</button>
-      ${soloMode ? `<span class="stats">${(SOLO.solo || 0).toLocaleString("ru-RU")} соло-матчей из ${(SOLO.matches || 0).toLocaleString("ru-RU")} матчей топ-игроков лидерборда, патч ${esc(DB.meta.patch)}</span>` : ""}</div>`}
-    ${soloMode ? `<div class="legend">Справа от винрейта — разница с теми же матчами топ-игроков, включая пати. Плюс — герой в соло-играх выигрывает чаще.</div>` : ""}
-    ${hasDaily && !soloMode ? `<div class="src">Период:
+  const ladderInfo = ladderMode ? `${(soloMode ? SOLO.solo : SOLO.matches || 0).toLocaleString("ru-RU")} ${soloMode ? "соло-матчей" : "матчей"} топ-1500 лидерборда, патч ${esc(DB.meta.patch)}` : "";
+  $("#metaview").innerHTML = `<h1 class="mh">Мета ${ladderMode ? "топ-игроков лидерборда" : META_PERIOD === "8d" && hasDaily ? "за 8 дней" : "патча " + esc(META.patch || DB.meta.patch)}</h1>
+    <div class="stats">${ladderMode ? ladderInfo : `источник: ${esc(META.source || "про-матчи и Immortal-пабы")}${fresh ? " · патч свежий, цифры ещё могут сдвигаться" : ""}${hasDaily ? "" : ` · ${META.matches.toLocaleString("ru-RU")} матчей`}`}</div>
+    <div class="src">Стадия пика:
+      ${stageBtn(0, "Любая", "Все пики")}
+      ${stageBtn(1, "1-я (вслепую)", "Первые 2 героя команды: обе команды пикают одновременно, врагов ещё не видно")}
+      ${stageBtn(2, "2-я", "3-й и 4-й герой команды")}
+      ${stageBtn(3, "Ласт-пик", "5-й герой команды — уже видно почти весь драфт")}
+    </div>
+    ${META_STAGE ? `<div class="legend">Стадии пика есть только в играх топ-1500 лидерборда — выборка меньше, чем во всех Immortal-играх.</div>` : ""}
+    ${ADV ? `<div class="src">Игры:
+      <button class="sbtn ${!soloMode ? "on" : ""}" data-mgames="all">Все</button>
+      <button class="sbtn ${soloMode ? "on" : ""}" data-mgames="solo" data-tip="Только матчи, где все 10 игроков играли без пати (матчи топ-игроков лидерборда)">Только соло</button></div>
+      ${soloMode ? `<div class="legend">Справа от винрейта — разница с теми же матчами топ-игроков, включая пати. Плюс — герой в соло-играх выигрывает чаще.</div>` : ""}` : ""}
+    ${hasDaily && !ladderMode ? `<div class="src">Период:
       <button class="sbtn ${META_PERIOD === "8d" ? "on" : ""}" data-mper="8d">Последние 8 дней</button>
       <button class="sbtn ${META_PERIOD === "patch" ? "on" : ""}" data-mper="patch">Патч ${esc(META.patch || DB.meta.patch)}</button>
       <span class="stats">${periodInfo} · ${total.toLocaleString("ru-RU")} матчей Immortal</span></div>
       ${mixed ? `<div class="legend">В эти 8 дней попадают и игры прошлого патча — для свежего патча точнее «Патч ${esc(META.patch || DB.meta.patch)}».</div>` : ""}` : ""}
     <div class="tabs">${tabs}</div>
-    <div class="src">Сортировать:
-      ${sortBtn("power", "Тир", "Учитывает и винрейт, и то, насколько герой в мете: S — сильный и его часто берут, D — проигрывает. Редкого героя с высоким винрейтом немного штрафуем")}
-      ${sortBtn("wr", "Винрейт", "Просто процент побед, без учёта числа игр")}
-      ${sortBtn("pick", "Популярность", "Как часто героя берут")}
-</div>
     <div class="mtable">
-      <div class="mrow mhead"><span>Тир</span><span>Герой</span><span>Винрейт</span><span>Популярность</span><span>Игр</span></div>
-      ${rows.map((r, i) => {
-        const h = HERO_BY_ID[r.id] || {name: "?"};
+      <div class="mrow mhead">${th("power", "Тир", "Сортировать по тиру: учитывает и винрейт, и то, насколько герой в мете")}${th("name", "Герой", "Сортировать по имени")}${th("wr", "Винрейт", "Сортировать по проценту побед")}${th("pick", "Популярность", "Сортировать по тому, как часто героя берут")}${th("games", "Игр", "Сортировать по числу игр")}</div>
+      ${rows.map(r => {
         const few = r.few;
         const wrCls = r.wr >= .53 ? "g" : r.wr <= .47 ? "r" : "";
         return `<a class="mrow ${few ? "few" : ""}" href="#h${r.id}${pos ? "-" + pos : ""}" ${few ? 'data-tip="Мало игр — винрейт может быть случайным"' : ""}>
-          <span class="tier t${r.few ? "Q" : r.tier}" data-tip="${r.few ? `Мало игр (${r.games}) — тир не присваиваем, винрейт может быть случайным\n` : ""}Сила ${r.power >= 0 ? "+" : ""}${r.power.toFixed(1)}: винрейт с поправкой на выборку ${(r.wrAdj * 100).toFixed(1)}%, множитель меты ×${r.metaMul.toFixed(2)}">${r.tier}</span>
-          <span class="mhero">${heroIcon(r.id, "hc")}${esc(h.name)}</span>
-          <span class="mwr" ${r.delta != null ? `data-tip="В соло-матчах ${(r.wr * 100).toFixed(1)}%, во всех матчах этого набора ${(r.wr * 100 - r.delta).toFixed(1)}% (${r.allGames} игр)"` : ""} ${SHOW_TREND && r.tr ? `data-tip="За последний день винрейт ${r.tr.wr >= 0 ? "+" : ""}${r.tr.wr} п.п. к предыдущим дням (${r.tr.last} игр)"` : ""}><b class="${wrCls}">${(r.wr * 100).toFixed(1)}%</b>${r.delta != null ? `<i class="${r.delta >= 0 ? "up" : "dn"}">${r.delta >= 0 ? "+" : "−"}${Math.abs(r.delta).toFixed(1)}</i>` : ""}${r.tr ? arrow(r.tr.wr) : ""}<i class="wbar"><i style="width:${Math.round(r.wr * 100)}%"></i></i></span>
-          <span class="mpk" ${SHOW_TREND && r.tr ? `data-tip="За последний день популярность ${r.tr.pick >= 0 ? "+" : ""}${r.tr.pick} п.п."` : ""}>${(r.pick * 100).toFixed(1)}%${r.tr ? arrow(r.tr.pick) : ""}<i class="pkbar"><i style="width:${Math.round(r.pick / maxPick * 100)}%"></i></i></span>
+          <span class="tier t${few ? "Q" : r.tier}" data-tip="${few ? `Мало игр (${r.games}) — тир не присваиваем, винрейт может быть случайным\n` : ""}Сила ${r.power >= 0 ? "+" : ""}${r.power.toFixed(1)}: винрейт с поправкой на выборку ${(r.wrAdj * 100).toFixed(1)}%, множитель меты ×${r.metaMul.toFixed(2)}">${r.tier}</span>
+          <span class="mhero">${heroIcon(r.id, "hc")}${esc(r.name)}</span>
+          <span class="mwr" ${r.delta != null ? `data-tip="В соло-матчах ${(r.wr * 100).toFixed(1)}%, во всех матчах этого набора ${(r.wr * 100 - r.delta).toFixed(1)}% (${r.allGames} игр)"` : ""}><b class="${wrCls}">${(r.wr * 100).toFixed(1)}%</b>${r.delta != null ? `<i class="${r.delta >= 0 ? "up" : "dn"}">${r.delta >= 0 ? "+" : "−"}${Math.abs(r.delta).toFixed(1)}</i>` : ""}<i class="wbar"><i style="width:${Math.round(r.wr * 100)}%"></i></i></span>
+          <span class="mpk">${(r.pick * 100).toFixed(1)}%<i class="pkbar"><i style="width:${Math.round(r.pick / maxPick * 100)}%"></i></i></span>
           <span class="mg">${r.games}</span></a>`;
       }).join("") || '<div class="empty-msg">Пока нет игр</div>'}
     </div>
-    <div class="legend">Тир: S — сильный мета-герой, A — сильный, B — нормальный, C — слабее среднего, D — проигрывает. Наведи на букву, чтобы увидеть расчёт.
+    <div class="legend">Нажми на заголовок столбца, чтобы отсортировать. Тир: S — сильный мета-герой, A — сильный, B — нормальный, C — слабее среднего, D — проигрывает. Наведи на букву, чтобы увидеть расчёт.
       ${rareCount ? `Скрыто героев с малым числом игр (меньше ${minShow}): ${rareCount} — их винрейт слишком случайный. <button class="linkbtn" data-rare="1">${META_SHOW_RARE ? "Скрыть" : "Показать"}</button>` : ""} Нажми на героя, чтобы открыть его билд${pos ? " на этой позиции" : ""}.</div>`;
-  $("#metaview").querySelectorAll("[data-mpos]").forEach(b => b.onclick = () => {
+  const mv = $("#metaview");
+  mv.querySelectorAll("[data-mpos]").forEach(b => b.onclick = () => {
     const p = +b.dataset.mpos;
     history.replaceState(history.state, "", p ? `#meta-${p}` : "#meta");
     showMeta(p);
   });
-  $("#metaview").querySelectorAll("[data-msort]").forEach(b => b.onclick = () => { META_SORT = b.dataset.msort; showMeta(pos); });
-  $("#metaview").querySelectorAll("[data-mper]").forEach(b => b.onclick = () => { META_PERIOD = b.dataset.mper; showMeta(pos); });
-  $("#metaview").querySelectorAll("[data-rare]").forEach(a => a.onclick = e => { e.preventDefault(); e.stopPropagation(); META_SHOW_RARE = !META_SHOW_RARE; showMeta(pos); });
-  $("#metaview").querySelectorAll("[data-mgames]").forEach(b => b.onclick = () => { META_GAMES = b.dataset.mgames; showMeta(pos); });
+  mv.querySelectorAll("[data-msort]").forEach(b => b.onclick = e => { e.preventDefault(); META_SORT = b.dataset.msort; showMeta(pos); });
+  mv.querySelectorAll("[data-mper]").forEach(b => b.onclick = () => { META_PERIOD = b.dataset.mper; showMeta(pos); });
+  mv.querySelectorAll("[data-mstage]").forEach(b => b.onclick = () => { META_STAGE = +b.dataset.mstage; showMeta(pos); });
+  mv.querySelectorAll("[data-rare]").forEach(a => a.onclick = e => { e.preventDefault(); e.stopPropagation(); META_SHOW_RARE = !META_SHOW_RARE; showMeta(pos); });
+  mv.querySelectorAll("[data-mgames]").forEach(b => b.onclick = () => { META_GAMES = b.dataset.mgames; showMeta(pos); });
+}
+
+// ---------- контрпики и синергия (по играм топ-1500 лидерборда: все исходы подряд)
+let CNT = null;
+async function loadCounters() {
+  if (!CNT) {
+    try {
+      const r = await fetch(`data/counters.json?v=${DB.meta.updated}`);
+      CNT = r.ok ? await r.json() : {base: {}, v: {}, w: {}, matches: 0};
+    } catch { CNT = {base: {}, v: {}, w: {}, matches: 0}; }
+  }
+  return CNT;
+}
+const CNT_MIN = 15, CNT_K = 40;
+// насколько герой a выигрывает против b (или вместе с b) сверх ожидаемого по их общим винрейтам, с поправкой на выборку
+function pairDelta(a, b, kind) {
+  const gw = ((CNT[kind] || {})[a] || {})[b];
+  if (!gw || gw[0] < CNT_MIN) return null;
+  const wr = id => { const x = CNT.base[id]; return x && x[0] ? x[1] / x[0] : 0.5; };
+  const exp = kind === "v" ? wr(a) - (wr(b) - 0.5) : wr(a) + (wr(b) - 0.5);
+  const adj = (gw[1] + CNT_K * exp) / (gw[0] + CNT_K);
+  return {d: (adj - exp) * 100, g: gw[0], wr: gw[1] / gw[0]};
+}
+function pairList(a, kind) {
+  return Object.keys((CNT[kind] || {})[a] || {}).map(b => ({id: +b, ...(pairDelta(a, b, kind) || {})}))
+    .filter(x => x.d != null && HERO_BY_ID[x.id]);
+}
+function chipList(list, kind) {
+  return list.map(x => `<a class="cchip" href="#h${x.id}" data-tip="${esc(HERO_BY_ID[x.id].name)}: ${x.g} игр ${kind === "v" ? "против" : "вместе"}, винрейт ${pct(x.wr)}">${heroIcon(x.id, "cc")}<span class="${x.d >= 0 ? "g" : "r"}">${x.d >= 0 ? "+" : "−"}${Math.abs(x.d).toFixed(1)}</span></a>`).join("");
+}
+async function counterPanel(id) {
+  await loadCounters();
+  if (!CNT.matches) return "";
+  const vs = pairList(id, "v").sort((a, b) => b.d - a.d);
+  const wi = pairList(id, "w").sort((a, b) => b.d - a.d);
+  if (!vs.length) return "";
+  const good = vs.filter(x => x.d > 0).slice(0, 6), bad = vs.filter(x => x.d < 0).slice(-6).reverse(), syn = wi.filter(x => x.d > 0).slice(0, 6);
+  return `${good.length ? `<h3>Хорош против</h3><div class="cl">${chipList(good, "v")}</div>` : ""}
+    ${bad.length ? `<h3>Сложно против</h3><div class="cl">${chipList(bad, "v")}</div>` : ""}
+    ${syn.length ? `<h3>Хорошо вместе с</h3><div class="cl">${chipList(syn, "w")}</div>` : ""}
+    <div class="legend">Число — на сколько процентов винрейт героя в таких играх выше (или ниже) ожидаемого. По ${CNT.matches.toLocaleString("ru-RU")} играм топ-1500 лидерборда, пары от ${CNT_MIN} игр.</div>`;
+}
+
+// ---------- мой драфт (эксперимент): союзники + враги → кого взять на свою позицию
+const DRAFT = {ally: [], enemy: [], pos: 5, side: "enemy"};
+try { Object.assign(DRAFT, JSON.parse(localStorage.getItem("draft") || "{}")); } catch {}
+function saveDraft() { try { localStorage.setItem("draft", JSON.stringify(DRAFT)); } catch {} }
+async function showDraft() {
+  await loadCounters();
+  if (!META) { const r = await fetch(`data/meta.json?v=${DB.meta.updated}`); META = r.ok ? await r.json() : {heroes: []}; }
+  setView("draft");
+  const taken = new Set([...DRAFT.ally, ...DRAFT.enemy]);
+  // мета на позиции: игры текущего патча
+  const days = META.dayList || [];
+  const posStat = h => {
+    const arr = (h.d || {})[String(DRAFT.pos)];
+    if (arr && days.length) return arr.reduce((acc, x, i) => days[i] >= META.patchDay ? [acc[0] + x[0], acc[1] + x[1]] : acc, [0, 0]);
+    const p = (h.pos || {})[DRAFT.pos]; return p ? [p.games, p.wins] : [0, 0];
+  };
+  const cand = META.heroes.map(h => {
+    const [g, w] = posStat(h);
+    if (g < MIN_TIER_GAMES || taken.has(h.id)) return null;
+    const base = ((w + 150) / (g + 300) - 0.5) * 100;
+    const parts = [];
+    DRAFT.enemy.forEach(e => { const x = pairDelta(h.id, e, "v"); if (x) parts.push({id: e, d: x.d, k: "против"}); });
+    DRAFT.ally.forEach(a => { const x = pairDelta(h.id, a, "w"); if (x) parts.push({id: a, d: x.d, k: "с"}); });
+    const score = base + parts.reduce((s, x) => s + x.d, 0);
+    return {id: h.id, g, base, parts, score};
+  }).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 15);
+  const slot = (side, n) => {
+    const ids = DRAFT[side];
+    return Array.from({length: n}, (_, i) => ids[i] ? `<span class="dslot full" data-rm="${side}:${ids[i]}" data-tip="Убрать">${heroIcon(ids[i], "dh")}</span>` : `<span class="dslot"></span>`).join("");
+  };
+  const q = ($("#dq") || {}).value || "";
+  const pool = filterHeroes(q).filter(h => !taken.has(h.id));
+  $("#draftview").innerHTML = `<h1 class="mh">Мой драфт <small class="beta">эксперимент</small></h1>
+    <div class="legend">Выбери союзников и врагов — сайт предложит героев на твою позицию: мета на позиции + насколько герой хорош против этих врагов и вместе с этими союзниками (по играм топ-1500 лидерборда).</div>
+    <div class="drow"><span class="ql">Моя позиция</span><div class="tabs">${[1, 2, 3, 4, 5].map(p => `<button class="tab ${DRAFT.pos === p ? "on" : ""}" data-dpos="${p}">${POS[p]}</button>`).join("")}</div></div>
+    <div class="drow"><button class="sbtn ${DRAFT.side === "ally" ? "on" : ""}" data-dside="ally">Союзники</button><div class="dslots">${slot("ally", 4)}</div></div>
+    <div class="drow"><button class="sbtn ${DRAFT.side === "enemy" ? "on" : ""}" data-dside="enemy">Враги</button><div class="dslots">${slot("enemy", 5)}</div>
+      <button class="linkbtn" data-dclear>очистить</button></div>
+    <div class="dgrid">
+      <div><input id="dq" type="search" placeholder="Найти героя и добавить в «${DRAFT.side === "ally" ? "союзники" : "враги"}»" value="${esc(q)}" autocomplete="off">
+        <div class="dpool">${pool.map(h => `<span class="dpick" data-add="${h.id}">${heroIcon(h.id, "dh")}</span>`).join("")}</div></div>
+      <div class="dsug"><h3>Кого взять — ${POS[DRAFT.pos]}</h3>
+        ${cand.map(c => `<a class="dsrow" href="#h${c.id}-${DRAFT.pos}">${heroIcon(c.id, "hc")}<b>${esc(HERO_BY_ID[c.id].name)}</b>
+          <span class="dsc ${c.score >= 0 ? "g" : "r"}" data-tip="мета на позиции ${c.base >= 0 ? "+" : ""}${c.base.toFixed(1)}">${c.score >= 0 ? "+" : "−"}${Math.abs(c.score).toFixed(1)}</span>
+          <span class="dparts">${c.parts.filter(x => Math.abs(x.d) >= 0.5).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)).slice(0, 4).map(x => `<i class="${x.d >= 0 ? "g" : "r"}" data-tip="${x.k} ${esc(HERO_BY_ID[x.id].name)}">${heroIcon(x.id, "cc")}${x.d >= 0 ? "+" : "−"}${Math.abs(x.d).toFixed(1)}</i>`).join("")}</span></a>`).join("") || '<div class="stats">Нет данных по позиции</div>'}
+      </div>
+    </div>`;
+  const v = $("#draftview");
+  v.querySelectorAll("[data-dpos]").forEach(b => b.onclick = () => { DRAFT.pos = +b.dataset.dpos; saveDraft(); showDraft(); });
+  v.querySelectorAll("[data-dside]").forEach(b => b.onclick = () => { DRAFT.side = b.dataset.dside; saveDraft(); showDraft(); });
+  v.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { const [s, id] = b.dataset.rm.split(":"); DRAFT[s] = DRAFT[s].filter(x => x !== +id); saveDraft(); showDraft(); });
+  v.querySelector("[data-dclear]").onclick = () => { DRAFT.ally = []; DRAFT.enemy = []; saveDraft(); showDraft(); };
+  v.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
+    const lim = DRAFT.side === "ally" ? 4 : 5;
+    if (DRAFT[DRAFT.side].length < lim) DRAFT[DRAFT.side].push(+b.dataset.add);
+    saveDraft(); $("#dq").value = ""; showDraft();
+  });
+  const dq = $("#dq");
+  dq.oninput = () => { const pos_ = dq.selectionStart; showDraft().then(() => { $("#dq").focus(); $("#dq").setSelectionRange(pos_, pos_); }); };
+  dq.onkeydown = e => { if (e.key === "Enter") { const f = v.querySelector("[data-add]"); if (f) f.click(); } };
 }
 
 // ---------- подсказки
@@ -629,7 +746,20 @@ document.addEventListener("click", e => {
       Недельная статистика Divine/Immortal включится через неделю после патча.`;
     document.querySelector("main").prepend(banner);
   }
-  $("#meta").innerHTML = `Патч ${esc(m.patch)} · ${m.matches} про-матчей за ${m.days} дн.${m.stratz ? " + Immortal (STRATZ)" : ""}<br>обновлено ${new Date(m.updated * 1000).toLocaleString("ru-RU")}`;
+  const ageH = (Date.now() / 1000 - m.updated) / 3600;
+  const ageTxt = ageH < 1 ? "меньше часа назад" : ageH < 48 ? `${Math.floor(ageH)} ч назад` : `${Math.floor(ageH / 24)} дн. назад`;
+  $("#meta").innerHTML = `Патч ${esc(m.patch)} · ${m.matches} про-матчей за ${m.days} дн.${m.stratz ? " + Immortal (STRATZ)" : ""}<br>
+    <span class="${ageH > 24 ? "stale" : ""}" data-tip="${new Date(m.updated * 1000).toLocaleString("ru-RU")}${ageH > 24 ? " — данные не обновлялись больше суток" : ""}">обновлено ${ageTxt}</span>`;
+  // меню «⋯»: про-игроки и расширенный режим
+  const menu = $("#more");
+  $("#morebtn").onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+  document.addEventListener("click", e => { if (!e.target.closest("#more")) menu.hidden = true; });
+  $("#advchk").checked = ADV;
+  $("#advchk").onchange = () => {
+    ADV = $("#advchk").checked;
+    try { localStorage.setItem("adv", ADV ? "1" : ""); } catch {}
+    if (!$("#metaview").hidden) showMeta(+(location.hash.match(/-(\d)$/) || [0, 0])[1]);
+  };
   loadPlayers().then(() => { if (!$("#grid").hidden) renderGrid(); });
   $("#q").addEventListener("input", () => {
     if (!$("#players").hidden) return showPlayers(+(location.hash.match(/-(\d)$/) || [0, 0])[1]);
