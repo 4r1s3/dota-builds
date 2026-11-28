@@ -928,7 +928,11 @@ def main():
     # --- про-игроки: карточки и история матчей
     # История игрока — за PLAYER_DAYS дней независимо от патча (билды героев — только текущий патч)
     PLAYER_DAYS = 30
-    hist = [r for r in fetch_rows(PLAYER_DAYS) if r["start_time"] < patch_ts] if patch_ts else []
+    try:  # история прошлого патча — не критична: если OpenDota не ответил, сайт всё равно обновляем
+        hist = [r for r in fetch_rows(PLAYER_DAYS) if r["start_time"] < patch_ts] if patch_ts else []
+    except Exception as e:  # noqa: BLE001
+        print(f"  ! история про-игроков не загрузилась: {e}", file=sys.stderr)
+        hist = []
     hist_matches = defaultdict(list)
     for r in hist:
         hist_matches[r["match_id"]].append(r)
