@@ -156,18 +156,21 @@ async function showHero(id, pos) {
   const bear = d.bear;  // Lone Druid: билд медведя отдельно (по итоговому инвентарю медведя)
   const qBear = bear ? bear.core.map(c => qi(c.key)).join(`<span class="qarr">›</span>`) : "";
   const qBearSit = bear ? bear.situational.slice(0, 5).map(c => qi(c.key)).join("") : "";
-  const qTal = (d.talents || []).filter(t => t.sample).map(t => {
-    const o = t.options.slice().sort((a, b) => b.pick - a.pick)[0];
-    return `<span class="qt" data-tip="берут в ${pct(o.pick)} игр"><b>${t.level}</b>${esc(talentName(o.name))}</span>`;
-  }).join("");
-  const quick = `<div class="quick">
+  // дерево талантов как в игре: 25 сверху, 10 снизу; первый талант уровня — справа
+  const qTal = (d.talents || []).some(t => t.sample) ? `<div class="ttree">${[...d.talents].reverse().map(t => {
+    const [R, L] = t.options;
+    const best = t.sample ? (R && L ? (R.pick >= L.pick ? R : L) : R || L) : null;
+    const cell = o => !o ? "<span></span>" : `<span class="tt ${o === best ? "on" : ""}" data-tip="${t.sample ? `берут в ${pct(o.pick)} игр` : "нет данных"}">${esc(talentName(o.name))}${t.sample ? `<small>${pct(o.pick)}</small>` : ""}</span>`;
+    return `${cell(L)}<b class="tlv">${t.level}</b>${cell(R)}`;
+  }).join("")}</div>` : "";
+  const quick = `<div class="quick"><div class="qrows">
     ${qStart ? `<div class="qrow"><span class="ql">Старт</span><div class="qis">${qStart}</div></div>` : ""}
     ${qCore ? `<div class="qrow"><span class="ql">Билд</span><div class="qis">${qCore}</div></div>` : ""}
     ${qSit ? `<div class="qrow"><span class="ql">Иногда берут</span><div class="qis">${qSit}</div></div>` : ""}
     ${qBear ? `<div class="qrow"><span class="ql">Медведь</span><div class="qis">${qBear}</div></div>` : ""}
     ${qBearSit ? `<div class="qrow"><span class="ql">Медведю иногда</span><div class="qis">${qBearSit}</div></div>` : ""}
     ${skills ? `<div class="qrow"><span class="ql">Прокачка</span><div class="skills qsk">${skills}</div></div>` : ""}
-    ${qTal ? `<div class="qrow"><span class="ql">Таланты</span><div class="qts">${qTal}</div></div>` : ""}
+    </div>${qTal ? `<div class="qtal"><span class="ql">Таланты</span>${qTal}</div>` : ""}
   </div>
   <button class="morebtn">${DETAIL ? "Скрыть подробности ▴" : "Подробнее: проценты, варианты закупа, игры ▾"}</button>`;
 
@@ -206,7 +209,7 @@ async function showHero(id, pos) {
   side.className = "cside";
   card.append(cmain, side);
   card.classList.add("withside");
-  counterPanel(id).then(html => { if (html) side.innerHTML = html; else side.remove(); });
+  counterPanel(id, d).then(html => { if (html) side.innerHTML = html; else side.remove(); });
   card.querySelector(".morebtn").onclick = () => {
     DETAIL = !DETAIL;
     try { localStorage.setItem("detail", DETAIL ? "1" : ""); } catch {}
@@ -274,14 +277,7 @@ function skillRow(d, cmp) {
   const cells = [];
   d.skills.slice(0, PT_LEVEL.length).forEach((s, i) => {
     const lv = PT_LEVEL[i];
-    if (s.startsWith("special_bonus")) {
-      const row = d.talents.find(t => t.options.some(o => o.name === s));
-      const tier = row ? row.level : lv;
-      const right = row && row.options[0].name === s;
-      const late = row && lv > tier ? `\nВзят на ${lv} уровне вместо ${tier}-го — очко на ${tier}-м ушло в способность` : "";
-      cells.push(`<div class="tmark ${late ? "late" : ""}" data-tip="Талант ${tier}: ${esc(talentName(s))}${lv === 10 ? "\nНа 10 уровне дают 2 очка — способность и талант" : ""}${late}">${right ? "▶" : "◀"}<small>${tier}</small></div>`);
-      return;
-    }
+    if (s.startsWith("special_bonus")) return;  // таланты показываются деревом рядом
     const a = DB.abilities[s] || {name: s};
     const other = cmp && cmp[i] && cmp[i] !== s ? cmp[i] : null;
     const otherName = other ? (other.startsWith("special_bonus") ? "талант" : (DB.abilities[other] || {name: other}).name) : "";
@@ -628,17 +624,26 @@ function pairList(a, kind) {
 function chipList(list, kind) {
   return list.map(x => `<a class="cchip" href="#h${x.id}" data-tip="${esc(HERO_BY_ID[x.id].name)}: ${x.g} игр ${kind === "v" ? "против" : "вместе"}, винрейт ${pct(x.wr)}">${heroIcon(x.id, "cc")}<span class="${x.d >= 0 ? "g" : "r"}">${x.d >= 0 ? "+" : "−"}${Math.abs(x.d).toFixed(1)}</span></a>`).join("");
 }
-async function counterPanel(id) {
+function vsItemsHtml(list) {
+  if (!list || !list.length) return "";
+  const nm = key => esc((DB.items[key] || {}).name || key);
+  const icon = key => (DB.items[key] || {}).img ? `<img loading="lazy" src="${DB.items[key].img}" alt="">` : "";
+  return `<h3>Если у врагов</h3><div class="vsi">${list.map(x => `<div class="vsrow" data-tip="${esc((HERO_BY_ID[x.enemy] || {}).name || "")} у врагов: ${nm(x.item)} берут в ${pct(x.share)} игр, без него — в ${pct(x.base)} (${x.n} игр против)">
+      <span class="vhw">${heroIcon(x.enemy, "vh")}</span><span class="varr">→</span><span class="vit">${icon(x.item)}</span><span class="vsh">${pct(x.share)}<small>обычно ${pct(x.base)}</small></span></div>`).join("")}</div>`;
+}
+async function counterPanel(id, d) {
   await loadCounters();
-  if (!CNT.matches) return "";
+  const hints = vsItemsHtml(d && d.vsItems);
+  if (!CNT.matches) return hints;
   const vs = pairList(id, "v").sort((a, b) => b.d - a.d);
   const wi = pairList(id, "w").sort((a, b) => b.d - a.d);
-  if (!vs.length) return "";
+  if (!vs.length) return hints;
   const good = vs.filter(x => x.d > 0).slice(0, 6), bad = vs.filter(x => x.d < 0).slice(-6).reverse(), syn = wi.filter(x => x.d > 0).slice(0, 6);
   return `${good.length ? `<h3>Хорош против</h3><div class="cl">${chipList(good, "v")}</div>` : ""}
     ${bad.length ? `<h3>Сложно против</h3><div class="cl">${chipList(bad, "v")}</div>` : ""}
     ${syn.length ? `<h3>Хорошо вместе с</h3><div class="cl">${chipList(syn, "w")}</div>` : ""}
-    <div class="legend">Число — на сколько процентов винрейт героя в таких играх выше (или ниже) ожидаемого. По ${CNT.matches.toLocaleString("ru-RU")} играм топ-1500 лидерборда, пары от ${CNT_MIN} игр.</div>`;
+    ${hints}
+    <div class="legend">Число у героя — на сколько процентов винрейт героя в таких играх выше (или ниже) ожидаемого. По ${CNT.matches.toLocaleString("ru-RU")} играм топ-1500 лидерборда, пары от ${CNT_MIN} игр.</div>`;
 }
 
 // ---------- мой драфт (эксперимент): союзники + враги → кого взять на свою позицию

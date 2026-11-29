@@ -294,3 +294,27 @@ img.dh{width:72px;height:41px;object-fit:cover;display:block;border-radius:4px}
 .dparts i{font-style:normal;display:inline-flex;align-items:center;gap:2px}
 .dparts img.cc{width:26px}
 @media (max-width:900px){.dgrid{grid-template-columns:1fr}}
+/* прокачка + дерево талантов в сводке */
+.qskt{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.ttree{display:grid;grid-template-columns:minmax(0,170px) 30px minmax(0,170px);gap:3px 4px;align-items:center;font-size:11.5px}
+.tt{display:flex;flex-direction:column;justify-content:center;min-height:30px;padding:3px 7px;border-radius:5px;background:var(--panel2);color:var(--dim);border:1px solid var(--line);line-height:1.2}
+.tt:first-child,.ttree .tt:nth-child(3n+1){text-align:right}
+.tt small{font-size:10px;opacity:.75}
+.tt.on{color:var(--text);border-color:var(--gold);background:rgba(216,180,90,.12)}
+.tlv{text-align:center;background:var(--gold);color:#111;border-radius:50%;width:26px;height:26px;line-height:26px;font-size:11px;justify-self:center}
+/* против кого что берут */
+.vsi{display:grid;gap:5px}
+.vsrow{display:grid;grid-template-columns:64px 14px 44px 1fr;align-items:center;gap:6px}
+img.vh{width:64px;border-radius:4px;display:block}
+.varr{color:var(--dim);text-align:center}
+.vit img{width:44px;height:32px;object-fit:cover;border-radius:4px;display:block}
+.vsh{font-weight:700;color:var(--good);font-size:13px;display:flex;flex-direction:column}
+.vsh small{color:var(--dim);font-weight:400;font-size:10.5px}
+.qsk .sk{width:32px;font-size:9.5px}.qsk .sk img{width:30px;height:30px}
+.ttree{grid-template-columns:minmax(0,150px) 28px minmax(0,150px)}
+.quick{grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:20px}
+.qrows{display:grid;gap:10px;min-width:0}
+.qtal{display:grid;gap:6px;border-left:1px solid var(--line);padding-left:16px}
+@media (max-width:900px){.quick{grid-template-columns:1fr}.qtal{border-left:0;padding-left:0}}
+.vhw{width:64px;height:36px;display:block}
+.qsk{gap:2px}

@@ -626,6 +626,9 @@ def main():
         return game_cards(gs, fbs, standard_ | local, gpm)
 
     START_GOLD = 600
+    VS_MIN = 20  # от стольких игр против героя считаем, что предмет берут именно против него
+    BOOTS_AND_TRIVIAL = {"tpscroll", "ward_observer", "ward_sentry", "dust", "smoke_of_deceit", "tango", "flask",
+                         "clarity", "enchanted_mango", "faerie_fire", "blood_grenade", "branches"}
     BEAR_MIN = 10  # от стольких игр с известным инвентарём медведя показываем его билд
     BEAR_TRIVIAL = {"branches", "quelling_blade", "tango", "flask", "clarity", "tpscroll", "ward_observer",
                     "ward_sentry", "dust", "smoke_of_deceit", "enchanted_mango", "faerie_fire", "blood_grenade"}
@@ -820,6 +823,37 @@ def main():
             situational = [i for i in situational if i["key"] not in alt_keys]  # уже стоит в билде через «или»
             standard = {i["key"] for i in core + situational} | {c["alt"]["key"] for c in core if c.get("alt")}
             used_items.update(i["key"] for i in start_items + core + situational)
+            # «Против кого что берут»: предмет не из основного билда, который заметно чаще покупают,
+            # когда у врагов конкретный герой (Mjollnir против Phantom Lancer и т.п.)
+            core_keys = {c["key"] for c in core} | {c["alt"]["key"] for c in core if c.get("alt")}
+            enemies_of = []
+            for g in games:
+                rad = g["player_slot"] < 128
+                enemies_of.append({r["hero_id"] for r in matches.get(g["match_id"], []) if (r["player_slot"] < 128) != rad})
+            vs_hints = []
+            if n >= 40:
+                base_cnt = Counter(k for fb in first_buy for k in fb)
+                enemy_cnt = Counter(e for es in enemies_of for e in es)
+                for e, ne in enemy_cnt.items():
+                    if ne < VS_MIN or n - ne < VS_MIN:
+                        continue
+                    with_e = Counter(k for fb, es in zip(first_buy, enemies_of) if e in es for k in fb)
+                    for key, c in with_e.items():
+                        if key in core_keys or key in BOOTS_AND_TRIVIAL or (items.get(key) or {}).get("cost", 0) < 900:
+                            continue
+                        s_e = c / ne
+                        s_0 = (base_cnt[key] - c) / (n - ne)
+                        if s_e >= 0.25 and s_e - s_0 >= 0.15 and s_e >= 2 * s_0:
+                            vs_hints.append({"enemy": e, "item": key, "share": round(s_e, 2), "base": round(s_0, 2), "n": ne})
+                vs_hints.sort(key=lambda x: -(x["share"] - x["base"]))
+                seen_pairs, out_h = set(), []
+                for h_ in vs_hints:  # не больше 2 подсказок на одного врага
+                    if sum(1 for x in out_h if x["enemy"] == h_["enemy"]) >= 2 or (h_["enemy"], h_["item"]) in seen_pairs:
+                        continue
+                    seen_pairs.add((h_["enemy"], h_["item"]))
+                    out_h.append(h_)
+                vs_hints = out_h[:10]
+                used_items.update(x["item"] for x in vs_hints)
             used_items.update(c["alt"]["key"] for c in core if c.get("alt"))
             build = {
                 "games": n, "wr": round(wins / len(fg_), 2) if len(fg_) >= 10 else None, "gpm": med_gpm,
@@ -827,6 +861,7 @@ def main():
                 "skills": skill_seq, "skillsExact": skill_exact,
                 "talents": talents, "start": start_items, "startSets": start_variants, "core": core,
                 "situational": situational,
+                "vsItems": vs_hints,
                 **({"bear": bear_b} if bear_b else {}),
             }
             if bear_b:
