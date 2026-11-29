@@ -452,6 +452,7 @@ function setView(v) {
   $("#found").hidden = v !== "heroes" || !$("#found").innerHTML;
   $("#players").hidden = v !== "players";
   $("#card").hidden = v !== "card";
+  $("#card").classList.remove("withside");  // боковая колонка только у карточки героя — её добавляет showHero
   $("#draftview").hidden = v !== "draft";
   const tab = v === "meta" ? "meta" : v === "draft" ? "draft" : v === "players" || /^#p\d/.test(location.hash) ? "players" : "heroes";
   document.querySelectorAll(".nav [data-nav]").forEach(a => a.classList.toggle("on", a.dataset.nav === tab));
