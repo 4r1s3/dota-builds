@@ -10,6 +10,7 @@ import os
 import statistics
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -47,7 +48,14 @@ STOMP_GPM_RATIO = 1.25 # или GPM игрока выше медианы гер�
 HARD_ADV = -10000      # обратная ситуация — игра шла тяжело
 
 
-def get(path, params=None, tries=4):
+OD_CACHE = Path(__file__).resolve().parent.parent / ".cache" / "opendota"
+# паузы при «слишком много запросов» (429): OpenDota делит лимит между всеми, кто ходит с серверов GitHub
+WAITS_429 = [30, 60, 90, 120, 180, 240]
+
+
+def get(path, params=None, tries=None):
+    """Запрос к OpenDota. При 429 ждём минутами, а не секундами. Ответы (кроме explorer) кешируем:
+    если OpenDota так и не ответил — берём прошлый удачный ответ, чтобы сборка не падала из-за констант."""
     params = dict(params or {})
     key = os.environ.get("OPENDOTA_API_KEY")
     if key:
@@ -55,14 +63,39 @@ def get(path, params=None, tries=4):
     url = f"{API}/{path}"
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    for i in range(tries):
+    cache_file = OD_CACHE / (path.replace("/", "_") + ".json") if path != "explorer" else None
+    n429 = 0
+    other = 0
+    while True:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "dota-builds/1.0 (+github.com/4r1s3/dota-builds)"})
             with urllib.request.urlopen(req, timeout=180) as r:
-                return json.load(r)
+                data = json.load(r)
+            if cache_file:
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(json.dumps(data))
+            return data
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and n429 < len(WAITS_429):
+                ra = e.headers.get("Retry-After") if e.headers else None
+                wait = max(WAITS_429[n429], int(ra) if ra and ra.isdigit() else 0)
+                n429 += 1
+                print(f"  ! {path}: 429, жду {wait} с (попытка {n429})", file=sys.stderr)
+                time.sleep(wait)
+                continue
+            err = e
         except Exception as e:  # noqa: BLE001
-            print(f"  ! {path}: {e} (попытка {i + 1})", file=sys.stderr)
-            time.sleep(5 * (i + 1))
+            err = e
+        if isinstance(err, urllib.error.HTTPError) and err.code == 429:
+            break
+        other += 1
+        print(f"  ! {path}: {err} (попытка {other})", file=sys.stderr)
+        if other >= (tries or 4):
+            break
+        time.sleep(5 * other)
+    if cache_file and cache_file.exists():
+        print(f"  ! {path}: OpenDota не ответил — беру прошлый ответ из кеша", file=sys.stderr)
+        return json.loads(cache_file.read_text())
     raise RuntimeError(f"не удалось получить {path}")
 
 
@@ -357,7 +390,18 @@ def main():
     # недельная статистика STRATZ первые дни после патча смешана со старым патчем
     fresh_patch = patch_age < 8
     print(f"Про-матчи за {days} дн., только патч {patch_name} (вышел {patch_age:.1f} дн. назад)…")
-    rows = fetch_rows(days, patch_ts)
+    pro_cache = OD_CACHE / "pro_rows.json"
+    try:
+        rows = fetch_rows(days, patch_ts)
+        pro_cache.parent.mkdir(parents=True, exist_ok=True)
+        pro_cache.write_text(json.dumps(rows))
+    except Exception as e:  # noqa: BLE001
+        # про-матчи не загрузились (обычно OpenDota перегружен) — берём их из прошлой сборки,
+        # а пабы, лидерборд и Мету всё равно обновляем
+        if not pro_cache.exists():
+            raise
+        rows = [r for r in json.loads(pro_cache.read_text()) if r["start_time"] >= patch_ts]
+        print(f"  ! про-матчи не загрузились ({e}) — беру {len(rows)} из прошлой сборки", file=sys.stderr)
     for r in rows:
         if r.get("additional_units"):
             r["bear"] = bear_from_au(r.pop("additional_units"), item_ids)
