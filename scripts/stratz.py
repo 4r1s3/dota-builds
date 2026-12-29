@@ -183,14 +183,24 @@ def _winday(token):
     """Один запрос winDay (все + 5 позиций) на всю сборку: и винрейты, и дневная статистика берутся из него."""
     global _WINDAY
     if _WINDAY is None:
-        parts = ['all: winDay(take: 5000, bracketIds: [IMMORTAL], groupBy: HERO_ID) { day heroId winCount matchCount }']
+        parts = []
         for n in range(1, 6):
             parts.append(f'p{n}: winDay(take: 5000, bracketIds: [IMMORTAL], positionIds: [POSITION_{n}], groupBy: HERO_ID) '
                          '{ day heroId winCount matchCount }')
         data = gql("{ heroStats { " + " ".join(parts) + " } }", {}, token, tries=5)
         if not data:
             return None
-        _WINDAY = data["heroStats"]
+        hs = data["heroStats"]
+        # «Все позиции» = сумма пяти позиций. Отдельный запрос без позиции захватывал игры ивент-режимов
+        # (в декабре 2026 у Sniper так набегало ~70 тысяч игр вместо ~15): у них позиций нет, в сумму они не попадают
+        tot = {}
+        for n in range(1, 6):
+            for r in hs.get(f"p{n}") or []:
+                t = tot.setdefault((r["day"], r["heroId"]), {"day": r["day"], "heroId": r["heroId"], "winCount": 0, "matchCount": 0})
+                t["winCount"] += r["winCount"]
+                t["matchCount"] += r["matchCount"]
+        hs["all"] = list(tot.values())
+        _WINDAY = hs
     return _WINDAY
 
 
