@@ -318,3 +318,13 @@ img.vh{width:64px;border-radius:4px;display:block}
 @media (max-width:900px){.quick{grid-template-columns:1fr}.qtal{border-left:0;padding-left:0}}
 .vhw{width:64px;height:36px;display:block}
 .qsk{gap:2px}
+/* герои в про-матчах */
+.prot .mrow{grid-template-columns:48px 48px minmax(150px,1.3fr) 1fr 52px 52px 1.4fr}
+.prot .tier{justify-self:center}
+.mwr.ci small{color:var(--dim);font-size:11px;white-space:nowrap}
+.cibar{position:relative;display:block;flex:1;min-width:60px;height:8px;background:var(--panel2);border-radius:4px}
+.cibar .cirng{position:absolute;top:0;bottom:0;background:rgba(216,180,90,.45);border-radius:4px}
+.cibar .cimid{position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--dim)}
+.cibar .cipt{position:absolute;top:-2px;width:3px;height:12px;margin-left:-1px;background:var(--text);border-radius:2px}
+@media (max-width:700px){.prot .mrow{grid-template-columns:26px 26px 1.3fr 1fr 1.4fr;font-size:12px}.prot .mrow>span:nth-child(5),.prot .mrow>span:nth-child(6){display:none}}
+.prot .mhead span{white-space:nowrap}

@@ -92,7 +92,9 @@ async function showHero(id, pos) {
   const pubOk = raw && raw.pub && raw.pub.games;
   const proOk = raw && raw.games;
   // выбранный источник; если в нём нет данных на этой позиции — показываем другой
-  const usePub = pubOk && (SRC === "pub" || !proOk);
+  const src_ = NEXT_SRC || SRC;
+  NEXT_SRC = null;
+  const usePub = pubOk && (src_ === "pub" || !proOk);
   const d = raw && (usePub ? {...raw.pub, immWr: raw.immWr, immGames: raw.immGames} : raw);
   history.replaceState(history.state, "", `#h${id}-${pos}`);
   setView("card");
@@ -371,19 +373,93 @@ function playerCard(p) {
     <div class="pstat"><b>${p.games}</b> игр${p.curGames != null && p.curGames < p.games ? ` (${p.curGames} на ${esc(DB.meta.patch)})` : ""} · винрейт <b class="${p.wins / p.games >= .5 ? "g" : "r"}">${wr(p.wins, p.games)}</b> · ${ago(p.last)}</div>
     <div class="pheroes">${hs}</div></div>`;
 }
+// ---------- герои в про-матчах (вкладка «Про-игроки» → «Герои»)
+let PRO_META = null;
+let PRO_VIEW = (() => { try { return localStorage.getItem("proview") || "players"; } catch { return "players"; } })();
+let PRO_SORT = "contest";
+let NEXT_SRC = null;  // карточка героя, открытая из про-таблицы, сразу показывает про-билд
+// 95% доверительный интервал Вильсона для доли побед
+function wilsonCI(w, n) {
+  if (!n) return [0, 1];
+  const z = 1.96, p = w / n, d = 1 + z * z / n;
+  const c = (p + z * z / (2 * n)) / d, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
+  return [Math.max(0, c - h), Math.min(1, c + h)];
+}
+async function showProHeroes(pos) {
+  if (!PRO_META) {
+    try { const r = await fetch(`data/pro_meta.json?v=${DB.meta.updated}`); PRO_META = r.ok ? await r.json() : null; } catch { PRO_META = null; }
+  }
+  const pm = PRO_META;
+  if (!pm || !pm.matches) return `<div class="empty-msg">Данных по про-матчам пока нет</div>`;
+  const N = pm.matches, NB = pm.pbMatches || 1;
+  const q = $("#q").value.trim();
+  const allow = q ? new Set(filterHeroes(q).map(h => h.id)) : null;
+  let rows = Object.entries(pm.heroes).map(([id, h]) => {
+    id = +id;
+    const [g, w] = pos ? ((h.pos || {})[pos] || [0, 0]) : [h.g, h.w];
+    const contest = h.g / N + h.b / NB;
+    return {id, name: (HERO_BY_ID[id] || {name: "?"}).name, g, w, b: h.b, pick: g / N, ban: h.b / NB, contest, wr: g ? w / g : 0, ci: wilsonCI(w, g)};
+  }).filter(r => HERO_BY_ID[r.id] && (pos ? r.g > 0 : r.g + r.b > 0) && (!allow || allow.has(r.id)));
+  // тир по контесту — по месту среди всех героев (верхние 10% — S, следующие 15% — A, 25% — B, 25% — C, остальные — D)
+  const byC = [...rows].sort((a, b) => b.contest - a.contest);
+  byC.forEach((r, i) => { const q_ = i / byC.length; r.tierC = q_ < .10 ? "S" : q_ < .25 ? "A" : q_ < .50 ? "B" : q_ < .75 ? "C" : "D"; });
+  // тир по винрейту — с поправкой на выборку (к винрейту добавляется 50 «средних» игр), меньше 15 игр — без тира
+  const PRIOR = 50;
+  rows.forEach(r => {
+    r.wrAdj = (r.w + PRIOR * 0.5) / (r.g + PRIOR);
+    const pw = (r.wrAdj - 0.5) * 100;
+    r.tierW = r.g < 15 ? "?" : pw >= 3 ? "S" : pw >= 1.5 ? "A" : pw >= 0 ? "B" : pw >= -1.5 ? "C" : "D";
+  });
+  const sorters = {contest: (a, b) => b.contest - a.contest, tierW: (a, b) => (a.tierW === "?") - (b.tierW === "?") || b.wrAdj - a.wrAdj,
+    name: (a, b) => a.name.localeCompare(b.name, "ru"), pick: (a, b) => b.g - a.g, ban: (a, b) => b.b - a.b,
+    wr: (a, b) => (a.g < 15) - (b.g < 15) || b.wr - a.wr || b.g - a.g, games: (a, b) => b.g - a.g};
+  rows.sort(sorters[PRO_SORT] || sorters.contest);
+  const th = (k, label, tip) => `<span class="msort ${PRO_SORT === k ? "on" : ""}" data-psort="${k}" data-tip="${tip}">${label}${PRO_SORT === k ? " ▾" : ""}</span>`;
+  const p1 = x => (x * 100).toFixed(0) + "%";
+  return `<div class="stats">Патч ${esc(pm.patch)} · ${N.toLocaleString("ru-RU")} про-матчей, баны известны в ${NB.toLocaleString("ru-RU")}${pos ? ` · пики и винрейт — только на позиции «${POS[pos]}», контест и баны — по герою в целом` : ""}</div>
+    <div class="mtable prot">
+      <div class="mrow mhead">${th("contest", "Тир К", "Тир по контесту — как часто героя пикают или банят: что про считают сильным")}${th("tierW", "Тир В", "Тир по винрейту с поправкой на выборку; меньше 15 игр — «?»")}${th("name", "Герой", "Сортировать по имени")}${th("contest", "Контест", "Пики + баны: в какой доле матчей герой был выбран или забанен")}${th("pick", "Пики", "Сколько раз героя взяли")}${th("ban", "Баны", "Сколько раз героя забанили")}${th("wr", "Винрейт · 95% ДИ", "Процент побед и 95% доверительный интервал: настоящий винрейт с вероятностью 95% лежит в этом промежутке")}</div>
+      ${rows.map(r => {
+        const [lo, hi] = r.ci, wide = r.g < 15;
+        const cls = r.g >= 15 && lo > .5 ? "g" : r.g >= 15 && hi < .5 ? "r" : "";
+        return `<a class="mrow" href="#h${r.id}${pos ? "-" + pos : ""}" data-prohero="1">
+          <span class="tier t${r.tierC}">${r.tierC}</span>
+          <span class="tier t${r.tierW === "?" ? "Q" : r.tierW}" data-tip="${r.g} игр, винрейт с поправкой на выборку ${(r.wrAdj * 100).toFixed(1)}%">${r.tierW}</span>
+          <span class="mhero">${heroIcon(r.id, "hc")}${esc(r.name)}</span>
+          <span class="mpk">${p1(r.contest)}<i class="pkbar"><i style="width:${Math.min(100, Math.round(r.contest * 100))}%"></i></i></span>
+          <span class="mg">${r.g}</span>
+          <span class="mg">${r.b}</span>
+          <span class="mwr ci" data-tip="${r.w} побед из ${r.g}; 95% ДИ ${p1(lo)}–${p1(hi)}${wide ? " — игр мало, интервал широкий" : ""}"><b class="${cls}">${r.g ? p1(r.wr) : "—"}</b>
+            ${r.g ? `<i class="cibar"><i class="cimid"></i><i class="cirng" style="left:${(lo * 100).toFixed(0)}%;width:${((hi - lo) * 100).toFixed(0)}%"></i><i class="cipt" style="left:${(r.wr * 100).toFixed(0)}%"></i></i><small>${p1(lo)}–${p1(hi)}</small>` : ""}</span></a>`;
+      }).join("") || '<div class="empty-msg">Нет героев</div>'}
+    </div>
+    <div class="legend">Нажми на заголовок столбца, чтобы отсортировать. Тир по контесту — по месту среди героев: верхние 10% — S, следующие 15% — A, 25% — B, 25% — C, остальные — D. Винрейт зелёный, если весь интервал выше 50%, красный — если ниже. Полоска — 95% доверительный интервал, линия посередине — 50%. Нажми на героя — откроется его билд по про-играм.</div>`;
+}
+
 async function showPlayers(pos) {
   await loadPlayers();
   setView("players");
   const tabs = [0, 1, 2, 3, 4, 5].map(p => {
     const n = p ? PLAYERS.filter(x => x.pos === p).length : PLAYERS.length;
-    return `<button class="tab ${p === (pos || 0) ? "on" : ""}" data-ppos="${p}">${p ? POS[p] : "Все"} <small>${n}</small></button>`;
+    return `<button class="tab ${p === (pos || 0) ? "on" : ""}" data-ppos="${p}">${p ? POS[p] : "Все"}${PRO_VIEW === "players" ? ` <small>${n}</small>` : ""}</button>`;
   }).join("");
   const q = $("#q").value.trim();
   let list = q ? filterPlayers(q) : PLAYERS;
   if (pos) list = list.filter(x => x.pos === pos);
-  $("#players").innerHTML = `<div class="tabs">${tabs}</div>
-    <div class="legend">Про-игроки из матчей за последние 30 дн. (включая прошлый патч). Нажми на игрока — история матчей, на героя — матчи только на нём.</div>
+  const sw = `<div class="src">Показать:
+    <button class="sbtn ${PRO_VIEW === "players" ? "on" : ""}" data-pview="players">Игроки</button>
+    <button class="sbtn ${PRO_VIEW === "heroes" ? "on" : ""}" data-pview="heroes">Герои в про-матчах</button></div>`;
+  const body = PRO_VIEW === "heroes" ? await showProHeroes(pos)
+    : `<div class="legend">Про-игроки из матчей за последние 30 дн. (включая прошлый патч). Нажми на игрока — история матчей, на героя — матчи только на нём.</div>
     <div class="pgrid">${list.map(playerCard).join("") || '<div class="empty-msg">Никого не нашлось</div>'}</div>`;
+  $("#players").innerHTML = `${sw}<div class="tabs">${tabs}</div>${body}`;
+  $("#players").querySelectorAll("[data-pview]").forEach(b => b.onclick = () => {
+    PRO_VIEW = b.dataset.pview;
+    try { localStorage.setItem("proview", PRO_VIEW); } catch {}
+    showPlayers(pos);
+  });
+  $("#players").querySelectorAll("[data-psort]").forEach(b => b.onclick = e => { e.preventDefault(); PRO_SORT = b.dataset.psort; showPlayers(pos); });
+  $("#players").querySelectorAll("[data-prohero]").forEach(a => a.addEventListener("click", () => { NEXT_SRC = "pro"; }, true));
   $("#players").querySelectorAll("[data-ppos]").forEach(b => b.onclick = () => {
     const p = +b.dataset.ppos;
     history.replaceState(history.state, "", p ? `#players-${p}` : "#players");

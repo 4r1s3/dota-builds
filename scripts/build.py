@@ -181,6 +181,68 @@ def write_counters(lad, min_start):
     print(f"  контрпики: {n} матчей лидерборда, пар против {sum(len(x) for x in keep(vs).values())}")
 
 
+def write_pro_meta(min_start, patch_name):
+    """Мета про-матчей за весь текущий (буквенный) патч: пики и победы по позициям, баны, число матчей.
+    Отдельный лёгкий запрос — без логов покупок, поэтому можно взять весь патч, а не только 30 дней."""
+    cache = OD_CACHE / "pro_meta.json"
+    try:
+        now = int(time.time())
+        rows = []
+        for t0 in range(int(min_start), now, 15 * 86400):  # кусками по 15 дней, чтобы explorer не отвалился по таймауту
+            rows += explorer(f"""
+                SELECT pm.match_id, pm.hero_id, pm.player_slot, pm.lane_role, pm.net_worth, m.radiant_win
+                FROM player_matches pm JOIN matches m USING(match_id)
+                WHERE m.start_time >= {t0} AND m.start_time < {t0 + 15 * 86400}""")
+            time.sleep(1.5)
+        pbs = explorer(f"SELECT match_id, to_json(picks_bans)::text AS pb FROM matches "
+                       f"WHERE start_time >= {int(min_start)} AND picks_bans IS NOT NULL")
+        by_match = defaultdict(list)
+        for r in rows:
+            by_match[r["match_id"]].append(r)
+        heroes = defaultdict(lambda: {"g": 0, "w": 0, "b": 0, "pos": defaultdict(lambda: [0, 0])})
+        n = 0
+        for mid, ps in by_match.items():
+            if len(ps) != 10:
+                continue
+            n += 1
+            for rad in (True, False):
+                team = [p for p in ps if (p["player_slot"] < 128) == rad]
+                pos = assign_positions(team)
+                for p in team:
+                    won = int(p["radiant_win"] == rad)
+                    h = heroes[p["hero_id"]]
+                    h["g"] += 1
+                    h["w"] += won
+                    if pos.get(p["hero_id"]):
+                        h["pos"][pos[p["hero_id"]]][0] += 1
+                        h["pos"][pos[p["hero_id"]]][1] += won
+        n_pb = 0
+        for x in pbs:
+            try:
+                pb = json.loads(x["pb"]) or []
+            except (TypeError, ValueError):
+                continue
+            pb = [json.loads(e) if isinstance(e, str) else e for e in pb]
+            bans = [e["hero_id"] for e in pb if not e.get("is_pick") and e.get("hero_id")]
+            if not bans:
+                continue  # матч без стадии банов (не Captains Mode) — в доле банов не учитываем
+            n_pb += 1
+            for h_ in bans:
+                heroes[h_]["b"] += 1
+        out = {"patch": patch_name, "since": int(min_start), "matches": n, "pbMatches": n_pb,
+               "heroes": {h: {**v, "pos": dict(v["pos"])} for h, v in heroes.items()}}
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(out))
+        print(f"Про-мета {patch_name}: {n} матчей, пики/баны в {n_pb}")
+    except Exception as e:  # noqa: BLE001
+        if not cache.exists():
+            print(f"  ! про-мета не собралась: {e}", file=sys.stderr)
+            return
+        out = json.loads(cache.read_text())
+        print(f"  ! про-мета не собралась ({e}) — беру прошлую ({out.get('matches')} матчей)", file=sys.stderr)
+    (OUT / "pro_meta.json").write_text(json.dumps(out, separators=(",", ":")))
+
+
 def fetch_rows(days, min_start=0):
     AU = _au_sql()
     now = int(time.time())
@@ -1217,6 +1279,8 @@ def main():
     (OUT / "index.json").write_text(json.dumps(
         {"meta": meta, "heroes": hero_index, "items": item_dict, "abilities": ab_dict,
          "talents": talent_names}, ensure_ascii=False, separators=(",", ":")))
+    if meta_patch_ts:
+        write_pro_meta(meta_patch_ts, meta_patch_name)
     print(f"Готово: {len(matches)} матчей, {sum(1 for h in hero_index if h['positions'])} героев с данными")
 
 
